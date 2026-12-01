@@ -63,6 +63,10 @@ class updater:
             else:
                 df = pd.read_csv(file, skiprows=config['skiprows'])
 
+            # Drop entries without year-information
+            if 'Year' in df.columns:
+                df.dropna(subset=['Year'], inplace=True)
+
             # If set in config, rename certain columns
             if config['rename_cols']:
                 df = df.rename(columns=config['rename_cols'])

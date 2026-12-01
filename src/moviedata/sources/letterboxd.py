@@ -20,7 +20,7 @@ class letterboxd(scraper):
     """
     Class for letterboxd specific actions
     """
-    def __init__(self, timeout: int=30):
+    def __init__(self, timeout: int=60):
         super().__init__(domain="https://www.letterboxd.com", timeout=timeout)
         self.userdata = None
 

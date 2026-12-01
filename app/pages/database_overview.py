@@ -13,9 +13,12 @@ def update_letterboxd():
     Updates letterboxd data
     and also related TMDB data
     """
-    db_update.update_letterboxd()
-    db_update.update_tmdb_data_from_letterboxd()
-    db_update.update_tmdb_streaming_providers()
+    try:
+        db_update.update_letterboxd()
+    except TimeoutError:
+        st.warning("Timeout error when connecting to letterboxd!")
+    # db_update.update_tmdb_data_from_letterboxd()
+    # db_update.update_tmdb_streaming_providers()
 
 st.button(
     label="Update Letterboxd Data",
