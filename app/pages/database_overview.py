@@ -17,8 +17,8 @@ def update_letterboxd():
         db_update.update_letterboxd()
     except TimeoutError:
         st.warning("Timeout error when connecting to letterboxd!")
-    # db_update.update_tmdb_data_from_letterboxd()
-    # db_update.update_tmdb_streaming_providers()
+    db_update.update_tmdb_data_from_letterboxd()
+    db_update.update_tmdb_streaming_providers()
 
 st.button(
     label="Update Letterboxd Data",
