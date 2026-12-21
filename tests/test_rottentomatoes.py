@@ -39,7 +39,8 @@ def test_rottentomatoes_parse_rt_search_results():
         ref_url = row['ref_url']
 
         # Test method with the previously stored HTML as return-value of get_soup()
-        res_url = rt.parse_rt_search_results(name=name, year=year_search)
+        search_res = rt.parse_rt_search_results(name=name, year=year_search)
+        res_url = search_res['url']
 
         # Increase success counter if returned URL is correct
         if res_url == ref_url:
@@ -50,6 +51,56 @@ def test_rottentomatoes_parse_rt_search_results():
     # Check if success rate is okay.
     # It makes no sense to use a 1:1 comparison, because some movies just fail to return on search in RT
     assert success_cnt/DF_SCRAPE.shape[0] > 0.8
+
+def test_rottentomatoes_get_movie_metadata():
+    """
+    Use pre-loaded HTML files to test if necessary metadata can be extracted.
+    HTML-files are proven to have the metadata available (manual testing).
+    
+    So the method get_movie_metadata should succeed in all cases.
+    """
+    print("\n------------------------------------------------------------")
+    print("[INFO] Testing Rottentomatoes 'get_movie_metadata'")
+
+    # Initialize success counts
+    success_cnt_critics = 0.0
+    success_cnt_audience = 0.0
+
+    rt = rottentomatoes()
+    for _, row in DF_SCRAPE.iterrows():
+        name = row['name']
+        year_search = row['year_search']
+        ref_soup = row['ref_soup']
+
+        print(f"[INFO] Processing {name} ({year_search})...")
+
+        with open(ref_soup,'r',encoding='utf-8') as f:
+            soup = BeautifulSoup(f.read(),'html.parser')
+
+        res_metadata = rt._get_movie_metadata(soup)
+
+        if res_metadata is None:
+            print("[WARNING] No dictionary returned!")
+            continue
+
+        if res_metadata['critics_score'] is not None:
+            success_cnt_critics += 1.0
+
+        if res_metadata['audience_score'] is not None:
+            success_cnt_audience += 1.0
+
+    # Check if success rate fits
+    # On 21.12.2026:
+    # - Freaks Part II has no ratings -> Returns empty dict
+    # - 200% Wolf has only audience ratings
+    # - This is why the assertion for critics has "-2"
+    # - (-1 due to Freaks and -1 due to 200% Wolf)
+    # - and the assertion for audience has "-1"
+    # - (-1 due to Freaks)
+    assert success_cnt_critics == DF_SCRAPE.shape[0]-2
+    assert success_cnt_audience == DF_SCRAPE.shape[0]-1
+
+
 
 @patch("moviedata.core.database.pg_connect.write_df_to_postgres")
 def test_rottentomatoes_get_movie_data(mock_df):
@@ -83,7 +134,7 @@ def test_rottentomatoes_get_movie_data(mock_df):
         .rename(columns={'name':'name_ref'})
         .merge(
             df_combined[['name','release_date']]
-            .rename(columns={'name':'name_search'})
+            .rename(columns={'name':'name_search'}),
             how='left',
             left_on='name_ref',
             right_on='name_search'

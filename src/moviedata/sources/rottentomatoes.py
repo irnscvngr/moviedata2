@@ -5,6 +5,7 @@ import re
 import json
 import time
 import random
+from datetime import datetime, date
 import pandas as pd
 from bs4 import BeautifulSoup
 from unidecode import unidecode
@@ -262,6 +263,405 @@ class rottentomatoes(scraper):
         print("[WARNING] ❌ Both search attempts failed! Returning None...")
         return None
 
+    def _parse_release_date(self,raw: str) -> date | None:
+        """
+        Parses a release date string from rottentomatoes
+        and returns python datetime value or None
+        """
+        FORMATS = (
+            "%b %d, %Y",  # Dec 19, 1997
+            "%B %d, %Y",  # December 19, 1997
+            "%Y-%m-%d",   # ISO fallback if a source changes
+        )
+
+        # Matches "Month Day, Year" anywhere in the string
+        DATE_RE = re.compile(r"\b([A-Za-z]{3,9}\s+\d{1,2},\s*\d{4})\b")
+
+        if not raw:
+            return None
+
+        text = " ".join(raw.split())  # normalize whitespace/newlines
+        match = DATE_RE.search(text)
+        if not match:
+            return None
+
+        candidate = match.group(1)
+        for fmt in FORMATS:
+            try:
+                return datetime.strptime(candidate, fmt).date()
+            except ValueError:
+                continue
+
+        return None
+
+    def _get_movie_metadata(self,soup) -> dict:
+        """
+        Receives soup from rottentomatoes, processes it and returns movie metadata
+        """
+        # Initialize dict to store rotten tomatoes metadata
+        movie_metadata = {}
+
+        # ==============================================================================================================
+        release_date_obtained = False
+
+        # Get mediaHero (=JSON) to get basic movie-metadata (e.g. release-year)
+        try:
+            rt_film_data = (
+                json.loads(
+                    soup
+                    .find("script", attrs={"data-json":"rateAndReviewModule"})
+                    .text
+                )
+            )
+            # Set flag
+            release_date_obtained = True
+        except:
+            print("[WARNING] No release date information found in HTML!")
+            release_date_obtained = False
+
+        # Try to parse release date if JSON was parsed succesfully:
+        if release_date_obtained:
+            print("[INFO] Found rateAndReviewModule-JSON. Trying to parse release date...")
+            try:
+                # Extracts release_date in the original shape (e.g. "Dec 19, 1997")
+                release_date = rt_film_data['releaseDate']
+                # Converts to standard format (e.g. 19-12-1997)
+                release_date = pd.to_datetime(release_date).strftime("%d-%m-%Y")
+                # Store release date in result dict
+                movie_metadata['release_date'] = release_date
+                # Set flag
+                release_date_obtained = True
+            except Exception:
+                print("[WARNING] Failed to parse release_date.")
+                release_date_obtained = False
+
+        # In case JSON parsing failed or release date could not be parsed
+        # try to get release date from another source
+        if not release_date_obtained:
+            print("[INFO] Failed get release date from rateAndReviewModule. Trying to find other sources...")
+            # Initialize list for release dates
+            # because some movies have multiple releases
+            # (Theaters, Streaming etc.)
+            release_date_values = {}
+            try:
+                # Try and get all mediaInfoItems key-value pairs
+                et = soup.find_all('div', attrs={'data-qa':'item', 'data-webmcpmoviemanager':'mediaInfoItem'})
+                for item in et:
+                    # Extract the key- and value elements
+                    k = item.find("dt", class_="key")
+                    v = item.find("dd", attrs={"data-qa":"item-value-group"})
+
+                    # If no proper pair can be made: skip!
+                    if (k is None) or (v is None):
+                        continue
+
+                    # Get string values
+                    k_str = k.text.strip()
+                    v_str = v.text.strip()
+
+                    # See if the key contains release-information
+                    if "release" in k_str.lower():
+                        # Parse date-value as datetime
+                        v_parsed = self._parse_release_date(v_str)
+                        # Store key-value pair in proper python-dict
+                        release_date_values[k_str] = v_parsed
+
+                # Maybe no mediaInfoItems were found -> Fail
+                if len(release_date_values) == 0:
+                    print("[WARNING] Failed find usable key-value pairs for release_date.")
+                    release_date_obtained = False
+
+                # If only one relevant pair was found, the search is conclusive!
+                if len(release_date_values) == 1:
+                    movie_metadata['release_date'] = next(iter(release_date_values.values()), None)
+                    print("[INFO] Found conclusive release date!")
+                    # Set flag
+                    release_date_obtained = True
+                else:
+                    # Should more items be found, we need to try and find the right one
+                    # This happens if a movie has e.g. theatrical and streaming release dates
+                    # Sometimes also re-release dates are stored
+
+                    # Make a regex-pattern to find keys that start with "release"
+                    PATTERN = re.compile(r"(?<!re)(?<!re-)(?<!re_)release", re.IGNORECASE)
+                    
+                    # Go through all mediaInfoItems and try to find the theatrical release
+                    for k,v in release_date_values.items():
+                        if PATTERN.search(k) and ('theater' in k):
+                            movie_metadata['release_date'] = next(iter(release_date_values.values()), None)
+                            print("[INFO] Found release date from a selection of dates!")
+                            # Set flag
+                            release_date_obtained = True
+                            break
+                    # If the theatrical release could not be found then just use
+                    # the earliest release date that is available in the data
+                    if not release_date_obtained:
+                        movie_metadata['release_date'] = sorted(release_date_values.values())[0]
+                        print("[WARNING] Release dates inconclusive. Used earliest entry.")
+                        # Set flag
+                        release_date_obtained = True
+            except:
+                print("[WARNING] Failed to find release_date in other sources.")
+                release_date_obtained = False
+
+        # Release date is a crucial value. Return none if it wasn't found
+        if not release_date_obtained:
+            print("[WARNING] Failed to obtain release_date. Returning None alltogether.")
+            return None
+        # ==============================================================================================================
+        # Get media score card (=JSON) that holds most of the critics-related information
+        print("[INFO] Get media score card from soup...")
+        rt_film_data = (
+            json.loads(
+                soup
+                .find("script", attrs={"data-json":"mediaScorecard"})
+                .text
+                )
+        )
+
+        print("[INFO] Extract info from media score card...")
+        # ==============================================================================================================
+        # CERTIFIED FRESH
+        try:
+            movie_metadata['certified_fresh'] = rt_film_data['audienceScore']['certifiedFresh']
+            print("[INFO] Obtained certified_fresh!")
+        except Exception:
+            print("[WARNING] Failed to parse certified fresh. Setting value to None.")
+            movie_metadata['certified_fresh'] = None
+
+        try:
+            movie_metadata['certified_fresh'] = rt_film_data['audienceScore']['certified']
+            print("[INFO] Obtained certified_fresh!")
+        except Exception:
+            print("[WARNING] Failed to parse certified fresh. Setting value to None.")
+            movie_metadata['certified_fresh'] = None
+
+        # --------------------------------------------------------------------------------------------------------------
+        # CRITICS
+        try:
+            movie_metadata['critics_score'] = int(rt_film_data['criticsScore']['score'])
+            print("[INFO] Obtained critics_score!")
+        except Exception:
+            print("[WARNING] Failed to parse critics score. Setting value to None.")
+            movie_metadata['critics_score'] = None
+
+        try:
+            movie_metadata['critics_score'] = int(rt_film_data['criticsScore']['scorePercent'].replace('%',''))
+            print("[INFO] Obtained critics_score!")
+        except Exception:
+            print("[WARNING] Failed to parse critics score. Setting value to None.")
+            movie_metadata['critics_score'] = None
+
+        # ..............................................................................................................
+
+        try:
+            movie_metadata['critics_avg_rating'] = float(rt_film_data['criticsScore']['averageRating'])
+        except Exception:
+            print("[WARNING] Failed to parse critics avg rating. Setting value to None.")
+            movie_metadata['critics_avg_rating'] = None
+
+        # ..............................................................................................................
+
+        try:
+            movie_metadata['critics_liked_cnt'] = int(rt_film_data['criticsScore']['likedCount'])
+        except Exception:
+            print("[WARNING] Failed to parse critics liked cnt. Setting value to None.")
+            movie_metadata['critics_liked_cnt'] = None
+
+        # ..............................................................................................................
+
+        try:
+            movie_metadata['critics_not_liked_cnt'] = int(rt_film_data['criticsScore']['notLikedCount'])
+        except Exception:
+            print("[WARNING] Failed to parse critics not liked cnt. Setting value to None.")
+            movie_metadata['critics_not_liked_cnt'] = None
+
+        # ..............................................................................................................
+
+        try:
+            movie_metadata['critics_sentiment'] = rt_film_data['criticsScore']['sentiment']
+        except Exception:
+            print("[WARNING] Failed to parse critics sentiment. Setting value to None.")
+            movie_metadata['critics_sentiment'] = None
+
+        # --------------------------------------------------------------------------------------------------------------
+        # AUDIENCE
+        try:
+            movie_metadata['audience_score'] = int(rt_film_data['audienceScore']['score'])
+            print("[INFO] Obtained audience_score!")
+        except Exception:
+            print("[WARNING] Failed to parse audience score. Setting value to None.")
+            movie_metadata['audience_score'] = None
+
+        try:
+            movie_metadata['audience_score'] = int(rt_film_data['audienceScore']['scorePercent'].replace('%',''))
+            print("[INFO] Obtained audience_score!")
+        except Exception:
+            print("[WARNING] Failed to parse audience score. Setting value to None.")
+            movie_metadata['audience_score'] = None
+
+        # ..............................................................................................................
+
+        try:
+            movie_metadata['audience_avg_rating'] = float(rt_film_data['audienceScore']['averageRating'])
+        except Exception:
+            print("[WARNING] Failed to parse audience avg rating. Setting value to None.")
+            movie_metadata['audience_avg_rating'] = None
+
+        # ..............................................................................................................
+
+        try:
+            movie_metadata['audience_liked_cnt'] = int(rt_film_data['audienceScore']['likedCount'])
+        except Exception:
+            print("[WARNING] Failed to parse audience liked cnt. Setting value to None.")
+            movie_metadata['audience_liked_cnt'] = None
+
+        try:
+            movie_metadata['audience_not_liked_cnt'] = int(rt_film_data['audienceScore']['notLikedCount'])
+        except Exception:
+            print("[WARNING] Failed to parse audience not liked cnt. Setting value to None.")
+            movie_metadata['audience_not_liked_cnt'] = None
+
+        try:
+            movie_metadata['audience_sentiment'] = rt_film_data['audienceScore']['sentiment']
+        except Exception:
+            print("[WARNING] Failed to parse audience sentiment. Setting value to None.")
+            movie_metadata['audience_sentiment'] = None
+
+        # --------------------------------------------------------------------------------------------------------------
+        # CONSENSUS
+        try:
+            consensus = (
+                soup
+                .find(class_="consensus")
+                .find("p")
+                .text
+            )
+            movie_metadata['consensus'] = consensus
+        except Exception:
+            print("[WARNING] Failed to parse consensus. Setting value to None.")
+            movie_metadata['consensus'] = None
+
+        # --------------------------------------------------------------------------------------------------------------
+        # DESCRIPTION
+        try:
+            movie_metadata['description'] = rt_film_data['description']
+        except Exception:
+            print("[WARNING] Failed to parse description. Setting value to None.")
+            movie_metadata['description'] = None
+
+        # ==============================================================================================================
+        # POSTER IMAGES
+
+        # BIG IMAGE
+        print("[INFO] Get media hero block from soup...")
+        media_hero = (
+            json.loads(
+                soup
+                .find(
+                    "script",
+                    attrs={"data-json":"mediaHero",
+                        "id":"media-hero-json"
+                        }
+                    )
+                .text
+            )
+        )
+
+        # Convert average title image color to RGB
+        try:
+            col_hsl = [float(c.replace('%','')) for c in media_hero['averageColorHsl'].split(',')]
+            movie_metadata['img_title_avg_color_rgb'] = hsl_to_rgb(col_hsl)
+        except Exception:
+            print("[WARNING] Failed to parse avg. title image color. Setting value to None.")
+            movie_metadata['img_title_avg_color_rgb']
+
+        # Title image link
+        try:
+            movie_metadata['img_title'] = media_hero['content']['primaryVideo']['thumbnail']['url']
+        except Exception:
+            print("[WARNING] Failed to parse title image link. Setting value to None.")
+            movie_metadata['img_title'] = None
+
+        # Movie poster
+        try:
+            movie_metadata['img_poster'] = (
+                soup
+                .find("rt-img", attrs={'slot':'poster-image', 'alt':'poster image'})
+                ['src']
+            )
+        except Exception:
+            print("[WARNING] Failed to parse poster image link. Setting value to None.")
+            movie_metadata['img_poster'] = None
+
+        # Trailer IDs
+        try:
+            mpx_id = media_hero['content']['primaryVideo']['mpxId']
+            public_id = media_hero['content']['primaryVideo']['publicId']
+
+            movie_metadata['trailer_theplatform_mpxid'] = mpx_id
+            movie_metadata['trailer_theplatform_public_id'] = public_id
+        except Exception:
+            print("[WARNING] Failed to parse trailer IDs. Setting values to None.")
+            movie_metadata['trailer_theplatform_mpxid'] = None
+            movie_metadata['trailer_theplatform_public_id'] = None
+
+
+        # ==============================================================================================================
+        # RECOMMENDATIONS
+        print("[INFO] Get carousel slider from content wrap in soup to find recommendations...")
+        try:
+            content_wraps = soup.find_all(class_="content-wrap")
+
+            # There are multiple content-wraps in soup
+            # Go through them and find the one containing a carousel-slider with
+            # a "tile-poster-card" -> That's the one containing recommendations
+            for cw in content_wraps:
+                cs = cw.find("carousel-slider")
+                try:
+                    tpc = cs.find_all("tile-poster-card")
+                except:
+                    pass
+
+                if isinstance(tpc,list):
+                    if len(tpc)>0:
+                        break
+
+            # Extract necessary information from recommendation-elements
+            # in carousel-slider/tile-poster-card
+            def _extract_elem_info(el):
+                try:
+                    res = {}
+                    res['name'] = el.find("sr-text").text
+                    res['link'] = el.find("rt-link")['href']
+                    res['critics_score'] = (
+                        el
+                        .find("rt-text", attrs={'slot':'critics-score'})
+                        .text
+                        .strip()
+                        .replace("%","")
+                    )
+                    res['audience_score'] = (
+                            el
+                            .find("rt-text", attrs={'slot':'audience-score'})
+                            .text
+                            .strip()
+                            .replace("%","")
+                        )
+                    return res
+                except:
+                    print("[WARNING] Failed to process recommendation element! Returning None.")
+                    return None
+
+            # Process all recommendation elements
+            recom_processed = [_extract_elem_info(el) for el in tpc[:-1]]
+            movie_metadata['recommendations'] = [c for c in recom_processed if c is not None]
+        except:
+            print("[WARNING] Failed to parse recommendations. Setting value to None.")
+            movie_metadata['recommendations'] = None
+
+        return movie_metadata
+
     
     def get_movie_data(self, df_scrape: pd.DataFrame):
         """
@@ -289,256 +689,6 @@ class rottentomatoes(scraper):
 
         # Initialize pg_connect object for database communication later
         pg = pg_connect()
-
-        def get_movie_metadata(soup) -> dict:
-            """
-            Receives soup from rottentomatoes, processes it and returns movie metadata
-            """
-            # Initialize dict to store rotten tomatoes metadata
-            movie_metadata = {}
-
-            # ==============================================================================================================
-            # Get mediaHero (=JSON) to get basic movie-metadata (e.g. release-year)
-            try:
-                rt_film_data = (
-                    json.loads(
-                        soup
-                        .find("script", attrs={"data-json":"rateAndReviewModule"})
-                        .text
-                    )
-                )
-            except:
-                print("[WARNING] No release date information found in HTML! Returning None")
-                return None
-
-            try:
-                # Extracts release_date in the original shape (e.g. "Dec 19, 1997")
-                release_date = rt_film_data['releaseDate']
-                # Converts to standard format (e.g. 19-12-1997)
-                release_date = pd.to_datetime(release_date).strftime("%d-%m-%Y")
-                # Store release date in result dict
-                movie_metadata['release_date'] = release_date
-            except Exception:
-                print("[WARNING] Failed to parse release_date. Returning None.")
-                return None
-
-            # ==============================================================================================================
-            # Get media score card (=JSON) that holds most of the critics-related information
-            print("[INFO] Get media score card from soup...")
-            rt_film_data = (
-                json.loads(
-                    soup
-                    .find("script", attrs={"data-json":"mediaScorecard"})
-                    .text
-                    )
-            )
-
-            print("[INFO] Extract info from media score card...")
-            # ==============================================================================================================
-            # CERTIFIED FRESH
-            try:
-                movie_metadata['certified_fresh'] = rt_film_data['audienceScore']['certifiedFresh']
-            except Exception:
-                print("[WARNING] Failed to parse certified fresh. Returning None.")
-                movie_metadata['certified_fresh'] = None
-
-            # --------------------------------------------------------------------------------------------------------------
-            # CRITICS
-            try:
-                movie_metadata['critics_score'] = int(rt_film_data['criticsScore']['score'])
-            except Exception:
-                print("[WARNING] Failed to parse critics score. Returning None.")
-                movie_metadata['critics_score'] = None
-
-            try:
-                movie_metadata['critics_avg_rating'] = float(rt_film_data['criticsScore']['averageRating'])
-            except Exception:
-                print("[WARNING] Failed to parse critics avg rating. Returning None.")
-                movie_metadata['critics_avg_rating'] = None
-
-            try:
-                movie_metadata['critics_liked_cnt'] = int(rt_film_data['criticsScore']['likedCount'])
-            except Exception:
-                print("[WARNING] Failed to parse critics liked cnt. Returning None.")
-                movie_metadata['critics_liked_cnt'] = None
-
-            try:
-                movie_metadata['critics_not_liked_cnt'] = int(rt_film_data['criticsScore']['notLikedCount'])
-            except Exception:
-                print("[WARNING] Failed to parse critics not liked cnt. Returning None.")
-                movie_metadata['critics_not_liked_cnt'] = None
-
-            try:
-                movie_metadata['critics_sentiment'] = rt_film_data['criticsScore']['sentiment']
-            except Exception:
-                print("[WARNING] Failed to parse critics sentiment. Returning None.")
-                movie_metadata['critics_sentiment'] = None
-
-            # --------------------------------------------------------------------------------------------------------------
-            # AUDIENCE
-            try:
-                movie_metadata['audience_score'] = int(rt_film_data['audienceScore']['score'])
-            except Exception:
-                print("[WARNING] Failed to parse audience score. Returning None.")
-                movie_metadata['audience_score'] = None
-
-            try:
-                movie_metadata['audience_avg_rating'] = float(rt_film_data['audienceScore']['averageRating'])
-            except Exception:
-                print("[WARNING] Failed to parse audience avg rating. Returning None.")
-                movie_metadata['audience_avg_rating'] = None
-
-            try:
-                movie_metadata['audience_liked_cnt'] = int(rt_film_data['audienceScore']['likedCount'])
-            except Exception:
-                print("[WARNING] Failed to parse audience liked cnt. Returning None.")
-                movie_metadata['audience_liked_cnt'] = None
-
-            try:
-                movie_metadata['audience_not_liked_cnt'] = int(rt_film_data['audienceScore']['notLikedCount'])
-            except Exception:
-                print("[WARNING] Failed to parse audience not liked cnt. Returning None.")
-                movie_metadata['audience_not_liked_cnt'] = None
-
-            try:
-                movie_metadata['audience_sentiment'] = rt_film_data['audienceScore']['sentiment']
-            except Exception:
-                print("[WARNING] Failed to parse audience sentiment. Returning None.")
-                movie_metadata['audience_sentiment'] = None
-
-            # --------------------------------------------------------------------------------------------------------------
-            # CONSENSUS
-            try:
-                consensus = (
-                    soup
-                    .find(class_="consensus")
-                    .find("p")
-                    .text
-                )
-                movie_metadata['consensus'] = consensus
-            except Exception:
-                print("[WARNING] Failed to parse consensus. Returning None.")
-                movie_metadata['consensus'] = None
-
-            # --------------------------------------------------------------------------------------------------------------
-            # DESCRIPTION
-            try:
-                movie_metadata['description'] = rt_film_data['description']
-            except Exception:
-                print("[WARNING] Failed to parse description. Returning None.")
-                movie_metadata['description'] = None
-
-            # ==============================================================================================================
-            # POSTER IMAGES
-
-            # BIG IMAGE
-            print("[INFO] Get media hero block from soup...")
-            media_hero = (
-                json.loads(
-                    soup
-                    .find(
-                        "script",
-                        attrs={"data-json":"mediaHero",
-                            "id":"media-hero-json"
-                            }
-                        )
-                    .text
-                )
-            )
-
-            # Convert average title image color to RGB
-            try:
-                col_hsl = [float(c.replace('%','')) for c in media_hero['averageColorHsl'].split(',')]
-                movie_metadata['img_title_avg_color_rgb'] = hsl_to_rgb(col_hsl)
-            except Exception:
-                print("[WARNING] Failed to parse avg. title image color. Returning None.")
-                movie_metadata['img_title_avg_color_rgb']
-
-            # Title image link
-            try:
-                movie_metadata['img_title'] = media_hero['content']['primaryVideo']['thumbnail']['url']
-            except Exception:
-                print("[WARNING] Failed to parse title image link. Returning None.")
-                movie_metadata['img_title'] = None
-
-            # Movie poster
-            try:
-                movie_metadata['img_poster'] = (
-                    soup
-                    .find("rt-img", attrs={'slot':'poster-image', 'alt':'poster image'})
-                    ['src']
-                )
-            except Exception:
-                print("[WARNING] Failed to parse poster image link. Returning None.")
-                movie_metadata['img_poster'] = None
-
-            # Trailer IDs
-            try:
-                mpx_id = media_hero['content']['primaryVideo']['mpxId']
-                public_id = media_hero['content']['primaryVideo']['publicId']
-
-                movie_metadata['trailer_theplatform_mpxid'] = mpx_id
-                movie_metadata['trailer_theplatform_public_id'] = public_id
-            except Exception:
-                print("[WARNING] Failed to parse trailer IDs. Returning None.")
-                movie_metadata['trailer_theplatform_mpxid'] = None
-                movie_metadata['trailer_theplatform_public_id'] = None
-
-
-            # ==============================================================================================================
-            # RECOMMENDATIONS
-            print("[INFO] Get carousel slider from content wrap in soup to find recommendations...")
-            try:
-                content_wraps = soup.find_all(class_="content-wrap")
-
-                # There are multiple content-wraps in soup
-                # Go through them and find the one containing a carousel-slider with
-                # a "tile-poster-card" -> That's the one containing recommendations
-                for cw in content_wraps:
-                    cs = cw.find("carousel-slider")
-                    try:
-                        tpc = cs.find_all("tile-poster-card")
-                    except:
-                        pass
-
-                    if isinstance(tpc,list):
-                        if len(tpc)>0:
-                            break
-
-                # Extract necessary information from recommendation-elements
-                # in carousel-slider/tile-poster-card
-                def _extract_elem_info(el):
-                    try:
-                        res = {}
-                        res['name'] = el.find("sr-text").text
-                        res['link'] = el.find("rt-link")['href']
-                        res['critics_score'] = (
-                            el
-                            .find("rt-text", attrs={'slot':'critics-score'})
-                            .text
-                            .strip()
-                            .replace("%","")
-                        )
-                        res['audience_score'] = (
-                                el
-                                .find("rt-text", attrs={'slot':'audience-score'})
-                                .text
-                                .strip()
-                                .replace("%","")
-                            )
-                        return res
-                    except:
-                        print("[WARNING] Failed to process recommendation element! Returning None.")
-                        return None
-
-                # Process all recommendation elements
-                recom_processed = [_extract_elem_info(el) for el in tpc[:-1]]
-                movie_metadata['recommendations'] = [c for c in recom_processed if c is not None]
-            except:
-                print("[WARNING] Failed to parse recommendations. Returning None.")
-                movie_metadata['recommendations'] = None
-
-            return movie_metadata
 
         def qa_movie_metadata(movie_metadata):
             """
@@ -586,7 +736,7 @@ class rottentomatoes(scraper):
             # GET MOVIE METADATA
             print("[INFO] Parsing movie metadata from soup...")
 
-            movie_metadata = get_movie_metadata(soup)
+            movie_metadata = self._get_movie_metadata(soup)
 
             if movie_metadata is None:
                 print("[WARNING] Failed to obtain movie metadata! Skipping movie...")
