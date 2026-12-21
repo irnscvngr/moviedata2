@@ -422,35 +422,41 @@ class rottentomatoes(scraper):
         print("[INFO] Extract info from media score card...")
         # ==============================================================================================================
         # CERTIFIED FRESH
-        try:
-            movie_metadata['certified_fresh'] = rt_film_data['audienceScore']['certifiedFresh']
-            print("[INFO] Obtained certified_fresh!")
-        except Exception:
-            print("[WARNING] Failed to parse certified fresh. Setting value to None.")
-            movie_metadata['certified_fresh'] = None
+        # Initialize value
+        movie_metadata['certified_fresh'] = None
 
-        try:
-            movie_metadata['certified_fresh'] = rt_film_data['audienceScore']['certified']
-            print("[INFO] Obtained certified_fresh!")
-        except Exception:
-            print("[WARNING] Failed to parse certified fresh. Setting value to None.")
-            movie_metadata['certified_fresh'] = None
+        if movie_metadata['certified_fresh'] is None:
+            try:
+                movie_metadata['certified_fresh'] = rt_film_data['audienceScore']['certifiedFresh']
+                print("[INFO] Obtained certified_fresh!")
+            except Exception:
+                print("[WARNING] Failed to parse certified fresh. Value is None.")
+
+        if movie_metadata['certified_fresh'] is None:
+            try:
+                movie_metadata['certified_fresh'] = rt_film_data['audienceScore']['certified']
+                print("[INFO] Obtained certified_fresh!")
+            except Exception:
+                print("[WARNING] Failed to parse certified fresh. Value is None.")
 
         # --------------------------------------------------------------------------------------------------------------
         # CRITICS
-        try:
-            movie_metadata['critics_score'] = int(rt_film_data['criticsScore']['score'])
-            print("[INFO] Obtained critics_score!")
-        except Exception:
-            print("[WARNING] Failed to parse critics score. Setting value to None.")
-            movie_metadata['critics_score'] = None
+        # Initialize value
+        movie_metadata['critics_score'] = None
 
-        try:
-            movie_metadata['critics_score'] = int(rt_film_data['criticsScore']['scorePercent'].replace('%',''))
-            print("[INFO] Obtained critics_score!")
-        except Exception:
-            print("[WARNING] Failed to parse critics score. Setting value to None.")
-            movie_metadata['critics_score'] = None
+        if movie_metadata['critics_score'] is None:
+            try:
+                movie_metadata['critics_score'] = int(rt_film_data['criticsScore']['score'])
+                print("[INFO] Obtained critics_score!")
+            except Exception:
+                print("[WARNING] Failed to parse critics score. Value is None.")
+
+        if movie_metadata['critics_score'] is None:
+            try:
+                movie_metadata['critics_score'] = int(rt_film_data['criticsScore']['scorePercent'].replace('%',''))
+                print("[INFO] Obtained critics_score!")
+            except Exception:
+                print("[WARNING] Failed to parse critics score. Value is None.")
 
         # ..............................................................................................................
 
@@ -486,19 +492,22 @@ class rottentomatoes(scraper):
 
         # --------------------------------------------------------------------------------------------------------------
         # AUDIENCE
-        try:
-            movie_metadata['audience_score'] = int(rt_film_data['audienceScore']['score'])
-            print("[INFO] Obtained audience_score!")
-        except Exception:
-            print("[WARNING] Failed to parse audience score. Setting value to None.")
-            movie_metadata['audience_score'] = None
+        # Initialize value
+        movie_metadata['audience_score'] = None
+        
+        if movie_metadata['audience_score'] is None:
+            try:
+                movie_metadata['audience_score'] = int(rt_film_data['audienceScore']['score'])
+                print("[INFO] Obtained audience_score!")
+            except Exception:
+                print("[WARNING] Failed to parse audience score. Value is None.")
 
-        try:
-            movie_metadata['audience_score'] = int(rt_film_data['audienceScore']['scorePercent'].replace('%',''))
-            print("[INFO] Obtained audience_score!")
-        except Exception:
-            print("[WARNING] Failed to parse audience score. Setting value to None.")
-            movie_metadata['audience_score'] = None
+        if movie_metadata['audience_score'] is None:
+            try:
+                movie_metadata['audience_score'] = int(rt_film_data['audienceScore']['scorePercent'].replace('%',''))
+                print("[INFO] Obtained audience_score!")
+            except Exception:
+                print("[WARNING] Failed to parse audience score. Value is None.")
 
         # ..............................................................................................................
 
