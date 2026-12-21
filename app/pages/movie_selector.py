@@ -77,6 +77,38 @@ if toggle_use_genre_filter:
 else:
     genre_select = genres
 
+# ----------------------------------------------------------------------------------------------------
+# ADD STREAMING PROVIDER SELECTION
+sql_query = (
+    """
+    SELECT DISTINCT provider_name
+    FROM "1_bronze"."tmdb__movie_streams_complete"
+    """
+)
+
+if toggle_free_streaming:
+    sql_query += f"WHERE streaming_type IN {filter_streaming_types}"
+
+sql_query += "\nORDER BY provider_name"
+
+streaming_providers = pg.sql_query(sql_query)
+
+with col1:
+    # Streaming provider toggle
+    toggle_use_provider_filter = st.toggle("Filter Providers")
+
+
+if toggle_use_provider_filter:
+    provider_select = st.multiselect(
+        "provider_select",
+        options=streaming_providers,
+        label_visibility='collapsed'
+        )
+    # Convert to tuple with additional empty entry
+    # for use in SQL-filter
+    provider_select_for_sql = tuple(provider_select + [''])
+
+# ----------------------------------------------------------------------------------------------------
 col1, col2 = st.columns(2)
 
 with col1:
@@ -141,7 +173,7 @@ f"*Rotten tomatoes coverage of full watchlist: {round(100*df['coverage_ratio'])}
 # ==========================================================================================
 # GET MOVIES AND STREAM PROVIDERS BASED ON USER SELECTION
 
-# Dynamically build the SQL filter snippet based on the toggle switch
+# Dynamically build the SQL filter for free streaming based on the toggle switch
 free_stream_filter = f"""
     AND (w.name, w.year) IN (
         SELECT title_tmdb AS name, EXTRACT(year FROM release_date) AS year
@@ -149,6 +181,15 @@ free_stream_filter = f"""
         WHERE streaming_type IN {filter_streaming_types}
     )
 """ if toggle_free_streaming else ""
+
+# Dynamically build the SQL filter for provider selection based on the toggle switch
+provider_filter = f"""
+    AND (w.name, w.year) IN (
+        SELECT title_tmdb AS name, EXTRACT(year FROM release_date) AS year
+        FROM "1_bronze"."tmdb__movie_streams_complete"
+        WHERE provider_name IN {provider_select_for_sql}
+    )
+""" if toggle_use_provider_filter and (len(provider_select) > 0) else ""
 
 # Dynamically build the streaming filter for the join if toggle is active
 join_stream_filter = f"""
@@ -158,9 +199,7 @@ join_stream_filter = f"""
 # Convert selected genre-list to string for use in SQL
 formatted_genres = f"({', '.join(repr(g) for g in genre_select)})" if genre_select else "(NULL)"
 # Get movies filtered by user-parameters
-df_stream_providers = (
-    pg
-    .sql_query(f"""
+sql_query = (f"""
     WITH
     cte AS (
         SELECT
@@ -194,8 +233,10 @@ df_stream_providers = (
             WHERE g.letterboxd_uri = w.letterboxd_uri
             AND g.genre->>0 IN {formatted_genres}
         )
-        -- Toggle Filter for free streaming
+        -- Toggle filter for free streaming
         {free_stream_filter}
+        -- Toggle filter for provider selection
+        {provider_filter}
         --
         LIMIT 50
     )
@@ -210,8 +251,9 @@ df_stream_providers = (
     {join_stream_filter}
     ORDER BY meta_score DESC
     """
-    )
 )
+
+df_stream_providers = pg.sql_query(sql_query)
 
 # Dedup results to get distinct movies
 df = (
